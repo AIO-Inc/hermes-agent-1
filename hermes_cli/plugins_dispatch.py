@@ -49,11 +49,15 @@ _HOOK_TIMEOUT_BOUNDED_HOOKS: set[str] = {
     "pre_command",
     # Fires inside the compression commit window (lease held): a hung plugin must not wedge the session.
     "post_compaction",
+    # Cron run seams (cron/scheduler_hooks.py): a hung plugin must not stall a fire; a timeout allows.
+    "pre_cron_delivery", "on_cron_run_finished",
 }
 # Hooks whose calls are told apart by another payload field: one session's commands are one
 # sequence, so a still-running callback skips that session's next command, not another session's.
 _HOOK_CALL_IDENTITY_FIELDS: dict[str, tuple[str, ...]] = {
     "pre_command": ("session_key",), "post_compaction": ("session_id",), "on_session_open": ("session_id",),
+    # A tick fires due jobs in parallel: one run's callback must not skip another run's.
+    "pre_cron_delivery": ("execution_id",), "on_cron_run_finished": ("execution_id",),
 }
 
 # Policy hooks: timeout / still-running must fail closed (block the tool).
@@ -246,6 +250,11 @@ def resolve_plugin_command_result(result: Any) -> Any:
 
 
 class PluginDispatchMixin:
+    # Owned by PluginManager.__init__ (hermes_cli/plugins.py).
+    _hooks: dict[str, list[Callable]]
+    _ownership_ledger: dict[str, list[Any]]
+    _discovery_lock: Any
+
     @staticmethod
     def _hook_callback_kwargs(callback: Callable, payload: dict[str, Any]) -> dict[str, Any]:
         """The slice of *payload* a callback accepts: everything for ``**kwargs`` (or
@@ -571,6 +580,7 @@ class PluginDispatchMixin:
         from hermes_cli.plugins import VALID_HOOKS
 
         handle = context._track_callback("hook", hook_name, callback, self._hooks, VALID_HOOKS)
+        handle.callback = callback
         if hold_stream and hook_name != STREAM_HOLDING_HOOK:
             logger.warning("Plugin '%s' set hold_stream on '%s'; only %s rewrites the reply, ignored",
                            context.manifest.name, hook_name, STREAM_HOLDING_HOOK)
@@ -647,6 +657,21 @@ class PluginDispatchMixin:
                 if fail_closed:
                     results.append(_policy_error_block_directive(hook_name, cb, exc))
         return results
+
+    def invoke_hook_by_plugin(self, hook_name: str, **kwargs: Any) -> list[tuple[str, Any]]:
+        """:meth:`invoke_hook` with each non-``None`` result paired with the plugin that registered
+        its callback (``""`` when no plugin owns it), for decision hooks that must say who decided."""
+        from agent.safe_worker_policy import safe_worker_enabled
+
+        if safe_worker_enabled():
+            return []
+        kwargs.setdefault("telemetry_schema_version", OBSERVER_SCHEMA_VERSION)
+        with self._discovery_lock:
+            owners = {id(r.callback): plugin for plugin, owned in self._ownership_ledger.items()
+                      for r in owned if r.kind == "hook" and r.key == hook_name and r.active}
+            callbacks = tuple(self._hooks.get(hook_name, ()))
+        return [(owners.get(id(cb), ""), ret) for cb in callbacks
+                for ret in self._run_hook_callbacks(hook_name, (cb,), kwargs)]
 
     def iter_hook_callbacks(self, hook_name: str) -> tuple[Callable, ...]:
         """Return a stable snapshot of callbacks registered for a hook."""

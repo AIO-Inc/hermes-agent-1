@@ -43,6 +43,8 @@ class PluginRegistration:
     # A ``transform_llm_output`` registration that must see the reply before the user does
     # (``register_hook(..., hold_stream=True)``; read by ``PluginDispatchMixin.holds_stream``).
     hold_stream: bool = False
+    # The hook callback this registration owns (``track_hook``), so a result can name its plugin.
+    callback: Optional[Callable[..., Any]] = None
     # Staged change applied only once the plugin's load succeeded (``_publish_staged_registrations``); a failed
     # or timed-out load disposes the handle first, so the change is never applied.
     publish: Optional[Callable[[], Any]] = None
