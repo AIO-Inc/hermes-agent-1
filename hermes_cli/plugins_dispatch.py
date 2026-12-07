@@ -17,7 +17,7 @@ import threading
 import time
 import types
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Union
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Set, Union
 
 from hermes_cli.middleware import OBSERVER_SCHEMA_VERSION
 
@@ -658,20 +658,23 @@ class PluginDispatchMixin:
                     results.append(_policy_error_block_directive(hook_name, cb, exc))
         return results
 
-    def invoke_hook_by_plugin(self, hook_name: str, **kwargs: Any) -> list[tuple[str, Any]]:
-        """:meth:`invoke_hook` with each non-``None`` result paired with the plugin that registered
-        its callback (``""`` when no plugin owns it), for decision hooks that must say who decided."""
+    def iter_hook_results_by_plugin(self, hook_name: str, payload: dict[str, Any]) -> Iterator[tuple[str, Any]]:
+        """:meth:`invoke_hook` one callback at a time, yielding each non-``None`` result with the
+        plugin that registered it (``""`` when no plugin owns it), for decision hooks that must say
+        who decided. Callbacks run lazily: the caller may update ``payload`` between results (a
+        rewrite the next callback should see) or stop early (a decision that ends the chain)."""
         from agent.safe_worker_policy import safe_worker_enabled
 
         if safe_worker_enabled():
-            return []
-        kwargs.setdefault("telemetry_schema_version", OBSERVER_SCHEMA_VERSION)
+            return
+        payload.setdefault("telemetry_schema_version", OBSERVER_SCHEMA_VERSION)
         with self._discovery_lock:
             owners = {id(r.callback): plugin for plugin, owned in self._ownership_ledger.items()
                       for r in owned if r.kind == "hook" and r.key == hook_name and r.active}
             callbacks = tuple(self._hooks.get(hook_name, ()))
-        return [(owners.get(id(cb), ""), ret) for cb in callbacks
-                for ret in self._run_hook_callbacks(hook_name, (cb,), kwargs)]
+        for cb in callbacks:
+            for ret in self._run_hook_callbacks(hook_name, (cb,), payload):
+                yield owners.get(id(cb), ""), ret
 
     def iter_hook_callbacks(self, hook_name: str) -> tuple[Callable, ...]:
         """Return a stable snapshot of callbacks registered for a hook."""
