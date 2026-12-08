@@ -518,7 +518,7 @@ def _plugin_selection_version() -> str:
 
 def _admit_and_save_plugin_sets(
     enabled: set, disabled: set, *, extra_dirs=(), console=None, action: str = "enable", expected_config=None,
-    plugin: Optional[str] = None, settled=(),
+    plugin: Optional[str] = None, settled=(), quiet_race: bool = False,
 ) -> None:
     """ONE admission authority for proposed enabled/disabled sets (C13):
     the candidate union is resolved against the ACTIVE environment and
@@ -526,10 +526,13 @@ def _admit_and_save_plugin_sets(
     publishes nothing: previous config bytes AND previous environment
     stay exactly in place. Raises :class:`AdmissionRefused` (UI callers
     catch and surface it — admission never auto-disables to fit); a resolver
-    conflict raises its :class:`DependencyConflict` subclass naming *plugin*."""
+    conflict raises its :class:`DependencyConflict` subclass naming *plugin*. *quiet_race* leaves a
+    :class:`SelectionRaced` unprinted for a caller about to retry it on a fresh read."""
     from rich.markup import escape
 
-    from hermes_cli.plugins_admission import AdmissionRefused, DependencyConflict, admit_plugin_set_change
+    from hermes_cli.plugins_admission import (
+        AdmissionRefused, DependencyConflict, SelectionRaced, admit_plugin_set_change,
+    )
 
     try:
         admit_plugin_set_change(
@@ -543,7 +546,7 @@ def _admit_and_save_plugin_sets(
             console.print("[dim]config.yaml and the active environment are unchanged.[/dim]")
         raise
     except AdmissionRefused as exc:
-        if console is not None:
+        if console is not None and not (quiet_race and isinstance(exc, SelectionRaced)):
             from pm.nix_admission import nix_package
 
             console.print(f"[red]✗[/red] {action} refused: {exc}")
@@ -668,16 +671,38 @@ def _selection_lock() -> threading.Lock:
         return _SELECTION_LOCKS.setdefault(hermes_home_key(), threading.Lock())
 
 
+_SELECTION_RACE_ATTEMPTS = 3
+
+
 def _set_plugin_enabled(name: str, *, enable: bool, aliases=(), console=None, unless_disabled: bool = False) -> bool:
     """Submit the command's delta with the version of the selection it read. Enabling a non-bundled plugin
     on the kill list raises :class:`PluginOperationError`; the `hermes plugins` picker checks it itself.
     *unless_disabled* (an unattended install) writes nothing and returns False when ``plugins.disabled``
     names *name* in the selection this write is versioned against: a disable another writer lands after
-    that read races the write, so the retry reads it. True once written."""
-    from pm.plugins_state import read_home_selection
+    that read races the write, so the retry reads it. True once written.
+
+    The delta is one plugin's state, so when another process changes the selection first (the detached
+    default-plugins installer a fresh home starts, a profile's gateway, an operator's disable) it is
+    re-applied to a fresh read of theirs, never over it; past a few such races :class:`SelectionRaced`
+    is raised and only that last refusal is printed."""
+    from hermes_cli.plugins_admission import SelectionRaced
 
     if enable:
         _refuse_recalled_entry(_find_plugin_entry(name))
+    for _ in range(_SELECTION_RACE_ATTEMPTS - 1):
+        try:
+            return _submit_activation(name, enable=enable, aliases=aliases, console=console,
+                                      unless_disabled=unless_disabled, quiet_race=True)
+        except SelectionRaced:
+            continue
+    return _submit_activation(name, enable=enable, aliases=aliases, console=console, unless_disabled=unless_disabled)
+
+
+def _submit_activation(name: str, *, enable: bool, aliases, console, unless_disabled: bool,
+                       quiet_race: bool = False) -> bool:
+    """One read-modify-submit of :func:`_set_plugin_enabled`, versioned against the selection it read."""
+    from pm.plugins_state import read_home_selection
+
     with _selection_lock():
         expected_config = _plugin_selection_version()
         config = read_home_selection(get_hermes_home()) or {}
@@ -690,7 +715,7 @@ def _set_plugin_enabled(name: str, *, enable: bool, aliases=(), console=None, un
         _admit_and_save_plugin_sets(enabled, disabled, console=console,
                                    action=f"{'Enable' if enable else 'Disable'} '{name}'",
                                    expected_config=expected_config, plugin=name if enable else None,
-                                   settled=(name, *aliases))
+                                   settled=(name, *aliases), quiet_race=quiet_race)
     return True
 
 

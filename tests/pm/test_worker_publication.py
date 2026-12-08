@@ -457,9 +457,12 @@ def test_explicit_publication_keeps_its_intent_through_tool_acquisition(client, 
     assert (selected_venv(project) / "pyvenv.cfg").is_file()
 
 
-def test_stale_enablement_cannot_replace_a_newer_selection(client, tmp_path, monkeypatch):
+@pytest.mark.usefixtures("client")
+def test_stale_enablement_is_reapplied_on_the_newer_selection_never_over_it(tmp_path, monkeypatch):
+    """Another writer (the detached default-plugins installer a fresh home starts) commits between this
+    enable's read and PM's check: the stale proposal is never published, and the enable lands on a fresh
+    read of theirs, so `hermes plugins install --enable` no longer ends in "configuration changed"."""
     from hermes_cli import plugins_cmd as pc
-    from hermes_cli.plugins_admission import AdmissionRefused
     from utils import fast_safe_load
     _current_environment(tmp_path, monkeypatch, [])
     config = tmp_path / "home/config.yaml"
@@ -472,6 +475,33 @@ def test_stale_enablement_cannot_replace_a_newer_selection(client, tmp_path, mon
         config.write_text("plugins: {enabled: [first], disabled: []}\n")
         return stale
     monkeypatch.setattr(plugins_state, "read_home_selection", concurrent_commit)
-    with pytest.raises(AdmissionRefused, match="changed"):
-        pc._set_plugin_enabled("second", enable=True)
-    assert fast_safe_load(config.read_bytes())["plugins"]["enabled"] == ["first"]
+    assert pc._set_plugin_enabled("second", enable=True) is True
+    assert fast_safe_load(config.read_bytes())["plugins"]["enabled"] == ["first", "second"]
+
+
+@pytest.mark.usefixtures("client")
+def test_an_enable_that_keeps_losing_the_race_is_refused_once_and_keeps_the_newest_selection(tmp_path, monkeypatch):
+    from rich.console import Console
+
+    from hermes_cli import plugins_cmd as pc
+    from hermes_cli.plugins_admission import SelectionRaced
+    from utils import fast_safe_load
+    _current_environment(tmp_path, monkeypatch, [])
+    config = tmp_path / "home/config.yaml"
+    config.write_text("plugins: {enabled: [], disabled: []}\n")
+    from pm import plugins_state
+
+    read = plugins_state.read_home_selection
+    commits = []
+    def writer_that_always_wins(home):
+        stale = read(home)
+        commits.append(f"other-{len(commits)}")
+        config.write_text(f"plugins: {{enabled: [{commits[-1]}], disabled: []}}\n")
+        return stale
+    monkeypatch.setattr(plugins_state, "read_home_selection", writer_that_always_wins)
+    console = Console(record=True, width=200)
+    with pytest.raises(SelectionRaced):
+        pc._set_plugin_enabled("second", enable=True, console=console)
+    assert len(commits) > 1  # re-read, not refused on the first race
+    assert fast_safe_load(config.read_bytes())["plugins"]["enabled"] == [commits[-1]]
+    assert console.export_text().count("refused") == 1
