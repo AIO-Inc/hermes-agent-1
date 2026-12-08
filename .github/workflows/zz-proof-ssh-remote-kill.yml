@@ -1,0 +1,67 @@
+name: TEMP proof - ssh remote kill on Windows MSYS2 host (never merges)
+
+on:
+  push:
+    branches: ['proof/ssh-remote-kill-win']
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          fetch-depth: 3
+
+      - name: Set up locked Python
+        id: pm
+        uses: ./.github/actions/setup-pm
+        timeout-minutes: 15
+        with:
+          extras: '[]'
+
+      - name: Install OpenSSH server with MSYS2 bash as DefaultShell
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Invoke-WebRequest https://github.com/PowerShell/Win32-OpenSSH/releases/latest/download/OpenSSH-Win64.zip -OutFile "$env:RUNNER_TEMP\ossh.zip"
+          Expand-Archive "$env:RUNNER_TEMP\ossh.zip" -DestinationPath 'C:\Program Files' -Force
+          & 'C:\Program Files\OpenSSH-Win64\install-sshd.ps1'
+          $mp = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+          [Environment]::SetEnvironmentVariable('Path', "C:\msys64\usr\bin;$mp", 'Machine')
+          New-Item -Path HKLM:\SOFTWARE\OpenSSH -Force | Out-Null
+          New-ItemProperty -Path HKLM:\SOFTWARE\OpenSSH -Name DefaultShell -Value 'C:\msys64\usr\bin\bash.exe' -PropertyType String -Force | Out-Null
+          Start-Service sshd
+          $key = "$env:RUNNER_TEMP\hkey"
+          & 'C:\Program Files\OpenSSH-Win64\ssh-keygen.exe' -q -t ed25519 -f $key -N ''
+          icacls $key /inheritance:r /grant:r "$($env:USERNAME):F" | Out-Null
+          Copy-Item "$key.pub" C:\ProgramData\ssh\administrators_authorized_keys
+          icacls C:\ProgramData\ssh\administrators_authorized_keys /inheritance:r /grant "Administrators:F" /grant "SYSTEM:F" | Out-Null
+          Restart-Service sshd
+          "KEY=$key" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          Get-Service sshd | Format-List Name,Status,BinaryPathName
+          & 'C:\Program Files\OpenSSH-Win64\ssh.exe' -i $key -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$env:USERNAME@127.0.0.1" 'echo shell=$BASH_VERSION; uname -a; command -v bash ps taskkill'
+
+      - name: Build base tree (merge-base, fix reverted)
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          git worktree add ../base HEAD~2
+          git -C ../base log -1 --oneline
+          git log -3 --oneline
+
+      - name: Run legs
+        shell: pwsh
+        timeout-minutes: 15
+        env:
+          PY: ${{ steps.pm.outputs.python-path }}
+        run: |
+          foreach ($leg in @('base', 'head')) {
+            $tree = if ($leg -eq 'head') { "$env:GITHUB_WORKSPACE" } else { (Resolve-Path "$env:GITHUB_WORKSPACE\..\$leg").Path }
+            & $env:PY .github/proof/win_ssh_kill_driver.py $tree $leg $env:USERNAME $env:KEY 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\$leg.log"
+          }
+          Get-Content "$env:RUNNER_TEMP\base.log", "$env:RUNNER_TEMP\head.log" | Select-String '^RESULT'
