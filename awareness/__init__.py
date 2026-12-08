@@ -19,6 +19,7 @@ and once per digest, and wakes the main model only through ``rationing``.
 - ``digest``: the daily message from everything that waited (one aux call).
 - ``pipeline``: the built-in ``Awareness`` and ``Awareness digest`` jobs that run the above.
 - ``status``: the last 24 hours per account for ``hermes awareness status``.
+- ``overview``: those numbers plus the settings and each watcher's last check, for the Desktop.
 """
 
 from __future__ import annotations

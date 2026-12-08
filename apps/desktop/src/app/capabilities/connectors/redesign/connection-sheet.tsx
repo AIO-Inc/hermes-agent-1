@@ -31,6 +31,7 @@ import {
   useLocalTools
 } from './connection-sheet-parts'
 import { useConnectionsCopy } from './connections-copy'
+import { WatchCard } from './watch-card'
 
 const NO_ACCOUNTS: readonly AccountRow[] = []
 
@@ -352,6 +353,8 @@ export function ConnectionSheet({
                 renameAccountId={renameAccountId}
                 waiting={waiting}
               />
+
+              <WatchCard accounts={accounts} card={card} profile={profile} />
 
               <ToolPermissionsCard
                 card={card}
