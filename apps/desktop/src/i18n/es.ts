@@ -5505,7 +5505,8 @@ export const esOverrides = {
       },
       cronRow: {
         running: 'Programando una tarea',
-        leftOut: 'Excluida',
+        leftOut: name => `Excluida «${name}»`,
+        leftOutUnnamed: 'Tarea excluida',
         done: {
           create: name => `Programada «${name}»`,
           update: name => `Actualizada «${name}»`,
