@@ -238,7 +238,7 @@ export function ConnectionsView({
           busyKey={busyKey}
           cards={cards}
           filter={filter}
-          footer={<AwarenessPanel profile={profile} />}
+          footer={<AwarenessPanel cards={cards} profile={profile} />}
           hideHeader
           hostedFailed={hostedFailed}
           loading={loading}

@@ -354,7 +354,13 @@ export function ConnectionSheet({
                 waiting={waiting}
               />
 
-              <WatchCard accounts={accounts} card={card} profile={profile} />
+              <WatchCard
+                accounts={accounts}
+                canReconnect={canReconnectLocal}
+                card={card}
+                onReconnect={reconnect}
+                profile={profile}
+              />
 
               <ToolPermissionsCard
                 card={card}
