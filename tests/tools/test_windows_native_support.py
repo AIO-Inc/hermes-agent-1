@@ -8,6 +8,7 @@ are marked ``platforms("windows")`` (they mock only dependencies such as
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import os
 import signal
 import subprocess
@@ -118,6 +119,10 @@ class TestTerminatePidRoutingOnWindows:
 
         monkeypatch.setattr(status.subprocess, "run", fake_run)
         monkeypatch.setattr(status, "_get_process_start_time", lambda pid: 123456)
+        # No held handle to the target: a failed taskkill must raise. Without this the real
+        # OpenProcess(12345) can open whatever process the runner has at that PID, and one that
+        # has already exited signals at once, which reads as "the kill landed".
+        monkeypatch.setattr(ctypes.windll.kernel32, "OpenProcess", lambda *args: None)
         with pytest.raises(OSError, match="cannot be terminated"):
             status.terminate_pid(12345, force=True, expected_start_time=123456)
 
